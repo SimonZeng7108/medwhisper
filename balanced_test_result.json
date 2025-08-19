@@ -1,0 +1,39 @@
+[
+  {
+    "speakers": [
+      {
+        "id": "SPEAKER_1",
+        "description": "Speaker detected by simple time-based splitting"
+      },
+      {
+        "id": "SPEAKER_2",
+        "description": "Speaker detected by simple time-based splitting"
+      },
+      {
+        "id": "SPEAKER_3",
+        "description": "Speaker detected by simple time-based splitting"
+      }
+    ],
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 20.387125,
+        "speaker": "SPEAKER_1",
+        "text": "哦好唐师爷是好吃还是好听啊也好听也好吃都好都好我马某走南闯北靠的就是能文能武与众不同不管吃喝玩乐可要学月风华马县长此番风度正好比登封七夕云飞扬啊啊啊啊啊啊啊刘邦是个小人力拔山兮气盖世平平唐师爷嗯你要是陪我的马匹就先要过夫人这一关嗯写首诗写首诗要有风儿要有肉要有火锅儿要有雾要有美女儿要有驴"
+      }
+    ],
+    "summary": {
+      "num_speakers": 3,
+      "notes": "Aggressive diarization on 61.2s audio. Method: aggressive feature-based detection. Min speakers: 3",
+      "confidence": 0.75
+    },
+    "metadata": {
+      "file": "audio_sample/bullet.mp3",
+      "duration_seconds": 61.161375,
+      "transcription_full": "哦好唐师爷是好吃还是好听啊也好听也好吃都好都好我马某走南闯北靠的就是能文能武与众不同不管吃喝玩乐可要学月风华马县长此番风度正好比登封七夕云飞扬啊啊啊啊啊啊啊刘邦是个小人力拔山兮气盖世平平唐师爷嗯你要是陪我的马匹就先要过夫人这一关嗯写首诗写首诗要有风儿要有肉要有火锅儿要有雾要有美女儿要有驴",
+      "min_speakers_requested": 3,
+      "max_speakers_requested": 5,
+      "timestamp": "2025-08-19T21:44:16.844242"
+    }
+  }
+]

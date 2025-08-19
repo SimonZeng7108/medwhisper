@@ -16,8 +16,13 @@ conda activate fireredasr
 echo "📦 Installing pyannote.audio for speaker diarization..."
 pip install pyannote.audio
 
-echo "📦 Installing additional audio processing dependencies..."
-pip install librosa soundfile
+echo "📦 Installing additional audio processing dependencies for aggressive detection..."
+pip install librosa soundfile numpy scipy
+
+echo "🎯 Setting up aggressive diarization features..."
+echo "  - Energy-based speaker change detection"
+echo "  - Spectral feature analysis (MFCC, centroid, rolloff)"
+echo "  - Automatic speaker splitting for long audio"
 
 echo "🔑 Setting up HuggingFace authentication (optional)..."
 echo ""
