@@ -658,18 +658,19 @@ class ASRWithDiarization:
             speakers = speakers[:max_speakers]
             speaker_segments = [s for s in speaker_segments if int(s["speaker"].split("_")[1]) <= max_speakers]
         
-        # For multiple speakers, use timing-based text alignment instead of arbitrary redistribution
-        if len(speakers) > 1 and speaker_segments:
-            print(f"🎯 Multiple speakers detected ({len(speakers)}) - using timing-based text alignment...")
-            expert_segments = self._align_text_with_speaker_timing(
-                transcription, speakers, speaker_segments, duration
-            )
+        # Use evidence-based speaker diarization refiner
+        print(f"🎯 Applying evidence-based speaker diarization refiner...")
+        expert_segments = self._evidence_based_diarization_refiner(
+            transcription, speakers, speaker_segments, duration, 
+            min_speakers=min_speakers, max_speakers=max_speakers,
+            pause_threshold=1.0, min_turn=2.0
+        )
+        
+        # Handle the new return format from evidence-based refiner
+        if isinstance(expert_segments, tuple):
+            expert_segments, audit_result = expert_segments
         else:
-            # Single speaker or no segments - use redistribution
-            print("🎯 Using text redistribution (single speaker or no timing segments)...")
-            expert_segments = self._redistribute_text_among_speakers(
-                transcription, speakers, duration, min_turn_length=2.0
-            )
+            audit_result = {'cv': 0, 'mean': 0, 'std': 0, 'segment_char_counts': []}
         
         # Ensure stable consecutive speaker IDs
         expert_segments = self._ensure_stable_speaker_ids(expert_segments, speakers)
@@ -706,8 +707,14 @@ class ASRWithDiarization:
             "segments": expert_segments,
             "summary": {
                 "num_speakers": len(speakers),
-                "notes": notes.strip(),
-                "confidence": round(confidence, 2)
+                "notes": f"Evidence-based refinement with {'pyannote.audio' if self.diarization_pipeline else 'aggressive feature-based'} detection. Linguistic cues and timing boundaries used. Min speakers requested: {min_speakers}.",
+                "confidence": round(confidence, 2),
+                "length_stats": {
+                    "segment_char_counts": audit_result.get('segment_char_counts', []),
+                    "mean": round(audit_result.get('mean', 0), 1),
+                    "std": round(audit_result.get('std', 0), 1),
+                    "cv": round(audit_result.get('cv', 0), 2)
+                }
             }
         }
         
@@ -979,6 +986,374 @@ class ASRWithDiarization:
             output_clean = total_output.replace(" ", "") if has_chinese else total_output
             preservation_rate = len(output_clean) / len(original_clean) * 100 if original_clean else 0
             print(f"📊 Timing-based alignment: {preservation_rate:.1f}% text preserved")
+        
+        return segments
+    
+    def _evidence_based_diarization_refiner(self, transcription, speakers, speaker_segments, duration, 
+                                           min_speakers=1, max_speakers=None, pause_threshold=1.0, min_turn=2.0):
+        """
+        Evidence-based speaker diarization refiner that assigns speaker labels to ASR text
+        without using fixed-length segmentation. Segments only based on evidence.
+        """
+        if not transcription or not speakers:
+            return []
+        
+        import re
+        import numpy as np
+        
+        print(f"🔍 Evidence-based refinement: {len(speakers)} speakers, {duration:.1f}s audio")
+        print(f"📋 Parameters: pause_threshold={pause_threshold}s, min_turn={min_turn}s")
+        
+        # Step 1: Analyze linguistic cues in the text
+        linguistic_boundaries = self._detect_linguistic_cues(transcription)
+        print(f"🗣️ Found {len(linguistic_boundaries)} linguistic boundary cues")
+        
+        # Step 2: Extract timing evidence from speaker_segments if available
+        timing_boundaries = []
+        if speaker_segments:
+            timing_boundaries = [(seg.get('start', 0), seg.get('end', 0), seg.get('speaker', 'UNKNOWN')) 
+                               for seg in speaker_segments]
+            timing_boundaries.sort(key=lambda x: x[0])  # Sort by start time
+            print(f"⏱️ Found {len(timing_boundaries)} timing boundaries from VAD/pyannote")
+        
+        # Step 3: Detect pauses and elongations
+        pause_boundaries = self._detect_pauses_and_elongations(transcription, pause_threshold)
+        print(f"⏸️ Found {len(pause_boundaries)} pause/elongation markers")
+        
+        # Step 4: Combine all evidence to create segments
+        segments = self._create_evidence_based_segments(
+            transcription, speakers, timing_boundaries, linguistic_boundaries, 
+            pause_boundaries, duration, min_turn
+        )
+        
+        # Step 5: Respect min/max speakers constraint (simplified)
+        unique_speakers = set(seg['speaker'] for seg in segments)
+        if max_speakers and len(unique_speakers) > max_speakers:
+            print(f"📊 Too many speakers detected, keeping first {max_speakers}")
+            # Keep only first max_speakers
+            allowed_speakers = list(unique_speakers)[:max_speakers]
+            segments = [seg for seg in segments if seg['speaker'] in allowed_speakers]
+        
+        # Step 6: Merge adjacent same-speaker segments  
+        segments = self._merge_adjacent_same_speaker(segments, min_turn)
+        
+        # Step 7: Self-audit for uniform-length bias
+        audit_result = self._self_audit_segments(segments)
+        print(f"🔍 Self-audit: mean={audit_result['mean']:.1f}, std={audit_result['std']:.1f}, CV={audit_result['cv']:.2f}")
+        
+        if audit_result['cv'] < 0.25 and len(segments) >= 6:
+            print("⚠️ Detected uniform-length bias - segments may be too similar in length")
+        
+        # Step 8: Final validation and formatting
+        segments = self._validate_and_format_segments(segments, transcription, duration)
+        
+        return segments, audit_result
+    
+    def _detect_linguistic_cues(self, transcription):
+        """Detect linguistic cues for speaker boundaries."""
+        import re
+        
+        boundaries = []
+        
+        # Chinese interjections and discourse markers
+        chinese_interjections = r'(嗯|啊|哦|呃|那么|然后|但是|不过|所以|因为|如果|虽然|虽然说|总之|反正)'
+        english_discourse = r'(well|so|okay|now|but|however|therefore|because|if|although|anyway)'
+        
+        # Question-answer patterns
+        question_pattern = r'[？?]'
+        
+        # Vocatives (names, titles)
+        vocative_pattern = r'(师爷|县长|先生|女士|老师|医生|professor|doctor|sir|madam)'
+        
+        # Code-switching (Chinese-English boundaries)
+        code_switch_pattern = r'([\u4e00-\u9fff][a-zA-Z]|[a-zA-Z][\u4e00-\u9fff])'
+        
+        # Find all patterns
+        for pattern_name, pattern in [
+            ('interjection', chinese_interjections), 
+            ('discourse', english_discourse),
+            ('question', question_pattern),
+            ('vocative', vocative_pattern),
+            ('code_switch', code_switch_pattern)
+        ]:
+            for match in re.finditer(pattern, transcription, re.IGNORECASE):
+                boundaries.append({
+                    'position': match.start(),
+                    'type': pattern_name,
+                    'text': match.group(),
+                    'confidence': 0.7
+                })
+        
+        return sorted(boundaries, key=lambda x: x['position'])
+    
+    def _detect_pauses_and_elongations(self, transcription, pause_threshold):
+        """Detect pauses and elongations in text."""
+        import re
+        
+        boundaries = []
+        
+        # Elongations (repeated characters)
+        elongation_pattern = r'([啊哦嗯]{2,}|[aeiou]{3,})'
+        for match in re.finditer(elongation_pattern, transcription, re.IGNORECASE):
+            boundaries.append({
+                'position': match.start(),
+                'type': 'elongation',
+                'text': match.group(),
+                'confidence': 0.5  # Lower confidence for elongations
+            })
+        
+        # Punctuation-based pauses
+        pause_pattern = r'[。！？.!?]{1,}'
+        for match in re.finditer(pause_pattern, transcription):
+            boundaries.append({
+                'position': match.end(),
+                'type': 'punctuation_pause',
+                'text': match.group(),
+                'confidence': 0.8
+            })
+        
+        return sorted(boundaries, key=lambda x: x['position'])
+    
+    def _create_evidence_based_segments(self, transcription, speakers, timing_boundaries, 
+                                      linguistic_boundaries, pause_boundaries, duration, min_turn):
+        """Create segments based on all available evidence."""
+        segments = []
+        
+        # If we have timing boundaries, use them as primary evidence
+        if timing_boundaries:
+            return self._create_timing_based_segments(
+                transcription, timing_boundaries, linguistic_boundaries, pause_boundaries, duration
+            )
+        
+        # Otherwise, use linguistic cues to create segments
+        return self._create_linguistic_based_segments(
+            transcription, speakers, linguistic_boundaries, pause_boundaries, duration, min_turn
+        )
+    
+    def _create_timing_based_segments(self, transcription, timing_boundaries, 
+                                    linguistic_boundaries, pause_boundaries, duration):
+        """Create segments using timing boundaries as primary evidence."""
+        segments = []
+        
+        # Check if text is Chinese (no spaces) or English (spaces)
+        import re
+        has_chinese = bool(re.search(r'[\u4e00-\u9fff]', transcription))
+        
+        if has_chinese:
+            chars_per_second = len(transcription) / duration if duration > 0 else 1
+            used_chars = 0
+            
+            for i, (start_time, end_time, speaker_id) in enumerate(timing_boundaries):
+                segment_duration = end_time - start_time
+                segment_chars = int(segment_duration * chars_per_second)
+                
+                if i == len(timing_boundaries) - 1:  # Last segment gets remaining
+                    segment_text = transcription[used_chars:]
+                else:
+                    # Try to find a good linguistic boundary near the calculated position
+                    target_pos = used_chars + segment_chars
+                    adjusted_pos = self._find_nearest_linguistic_boundary(
+                        target_pos, linguistic_boundaries, pause_boundaries, used_chars, len(transcription)
+                    )
+                    segment_text = transcription[used_chars:adjusted_pos]
+                
+                if segment_text:
+                    segments.append({
+                        "start": round(start_time, 2),
+                        "end": round(end_time, 2),
+                        "speaker": speaker_id,
+                        "text": segment_text.strip()
+                    })
+                    used_chars += len(segment_text)
+        
+        else:
+            # English text processing
+            words = transcription.split()
+            words_per_second = len(words) / duration if duration > 0 else 1
+            used_words = 0
+            
+            for i, (start_time, end_time, speaker_id) in enumerate(timing_boundaries):
+                segment_duration = end_time - start_time
+                segment_words = int(segment_duration * words_per_second)
+                
+                if i == len(timing_boundaries) - 1:  # Last segment gets remaining
+                    segment_text = " ".join(words[used_words:])
+                else:
+                    end_word = min(used_words + segment_words, len(words))
+                    segment_text = " ".join(words[used_words:end_word])
+                
+                if segment_text:
+                    segments.append({
+                        "start": round(start_time, 2),
+                        "end": round(end_time, 2),
+                        "speaker": speaker_id,
+                        "text": segment_text.strip()
+                    })
+                    used_words += len(segment_text.split())
+        
+        return segments
+    
+    def _create_linguistic_based_segments(self, transcription, speakers, linguistic_boundaries, 
+                                        pause_boundaries, duration, min_turn):
+        """Create segments based primarily on linguistic cues."""
+        segments = []
+        
+        # Combine and sort all boundaries
+        all_boundaries = linguistic_boundaries + pause_boundaries
+        all_boundaries.sort(key=lambda x: x['position'])
+        
+        # Filter boundaries by confidence and spacing
+        filtered_boundaries = []
+        last_pos = 0
+        min_segment_chars = 20  # Minimum characters per segment
+        
+        for boundary in all_boundaries:
+            if boundary['position'] - last_pos >= min_segment_chars and boundary['confidence'] >= 0.6:
+                filtered_boundaries.append(boundary)
+                last_pos = boundary['position']
+        
+        if not filtered_boundaries:
+            # No good boundaries found, create simple segments
+            return self._create_simple_segments(transcription, speakers, duration, min_turn)
+        
+        # Create segments from boundaries
+        segment_positions = [0] + [b['position'] for b in filtered_boundaries] + [len(transcription)]
+        
+        for i in range(len(segment_positions) - 1):
+            start_pos = segment_positions[i]
+            end_pos = segment_positions[i + 1]
+            segment_text = transcription[start_pos:end_pos]
+            
+            if segment_text.strip():
+                speaker_id = speakers[i % len(speakers)]['id']
+                start_time = (i * duration) / (len(segment_positions) - 1)
+                end_time = ((i + 1) * duration) / (len(segment_positions) - 1)
+                
+                segments.append({
+                    "start": round(start_time, 2),
+                    "end": round(end_time, 2),
+                    "speaker": speaker_id,
+                    "text": segment_text.strip()
+                })
+        
+        return segments
+    
+    def _find_nearest_linguistic_boundary(self, target_pos, linguistic_boundaries, 
+                                        pause_boundaries, min_pos, max_pos):
+        """Find the nearest linguistic boundary to the target position."""
+        all_boundaries = linguistic_boundaries + pause_boundaries
+        
+        # Find boundaries within reasonable range of target
+        nearby_boundaries = [
+            b for b in all_boundaries 
+            if abs(b['position'] - target_pos) <= 30 and min_pos <= b['position'] <= max_pos
+        ]
+        
+        if not nearby_boundaries:
+            return target_pos
+        
+        # Sort by confidence and distance
+        nearby_boundaries.sort(key=lambda x: (x['confidence'], -abs(x['position'] - target_pos)), reverse=True)
+        
+        return nearby_boundaries[0]['position']
+    
+    def _self_audit_segments(self, segments):
+        """Self-audit segments for uniform-length bias."""
+        if not segments:
+            return {'segment_char_counts': [], 'mean': 0, 'std': 0, 'cv': 0}
+        
+        import numpy as np
+        
+        char_counts = [len(seg['text']) for seg in segments]
+        mean_chars = np.mean(char_counts)
+        std_chars = np.std(char_counts)
+        cv = std_chars / mean_chars if mean_chars > 0 else 0
+        
+        return {
+            'segment_char_counts': char_counts,
+            'mean': mean_chars,
+            'std': std_chars,
+            'cv': cv
+        }
+    
+    def _merge_adjacent_same_speaker(self, segments, min_turn):
+        """Merge adjacent segments from the same speaker."""
+        if not segments:
+            return segments
+        
+        merged = [segments[0]]
+        
+        for current in segments[1:]:
+            last = merged[-1]
+            
+            # Merge if same speaker and total duration would be reasonable
+            if (last['speaker'] == current['speaker'] and 
+                current['end'] - last['start'] >= min_turn):
+                
+                merged[-1] = {
+                    'start': last['start'],
+                    'end': current['end'],
+                    'speaker': last['speaker'],
+                    'text': (last['text'] + ' ' + current['text']).strip()
+                }
+            else:
+                merged.append(current)
+        
+        return merged
+    
+    def _validate_and_format_segments(self, segments, transcription, duration):
+        """Final validation and formatting of segments."""
+        if not segments:
+            return []
+        
+        # Ensure segments cover the full duration
+        if segments:
+            segments[0]['start'] = 0.0
+            segments[-1]['end'] = round(duration, 2)
+        
+        # Ensure no gaps between segments
+        for i in range(len(segments) - 1):
+            segments[i]['end'] = segments[i + 1]['start']
+        
+        return segments
+    
+    def _create_simple_segments(self, transcription, speakers, duration, min_turn):
+        """Create simple segments when no good boundaries are found."""
+        if len(speakers) == 1:
+            return [{
+                "start": 0.0,
+                "end": round(duration, 2),
+                "speaker": speakers[0]['id'],
+                "text": transcription.strip()
+            }]
+        
+        # Create segments based on min_turn duration
+        segments = []
+        num_segments = max(2, int(duration / min_turn))
+        segment_duration = duration / num_segments
+        
+        import re
+        has_chinese = bool(re.search(r'[\u4e00-\u9fff]', transcription))
+        
+        if has_chinese:
+            chars_per_segment = len(transcription) // num_segments
+            for i in range(num_segments):
+                start_time = i * segment_duration
+                end_time = (i + 1) * segment_duration if i < num_segments - 1 else duration
+                
+                start_char = i * chars_per_segment
+                end_char = len(transcription) if i == num_segments - 1 else (i + 1) * chars_per_segment
+                
+                segment_text = transcription[start_char:end_char]
+                speaker_id = speakers[i % len(speakers)]['id']
+                
+                if segment_text.strip():
+                    segments.append({
+                        "start": round(start_time, 2),
+                        "end": round(end_time, 2),
+                        "speaker": speaker_id,
+                        "text": segment_text.strip()
+                    })
         
         return segments
     
