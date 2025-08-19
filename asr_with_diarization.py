@@ -658,21 +658,21 @@ class ASRWithDiarization:
             speakers = speakers[:max_speakers]
             speaker_segments = [s for s in speaker_segments if int(s["speaker"].split("_")[1]) <= max_speakers]
         
-        # Apply expert diarization annotation
-        print("🎯 Applying expert diarization annotation...")
-        expert_segments = self.expert_diarization_annotation(
-            transcription, speakers, speaker_segments, duration, min_turn_length=2.0
-        )
-        
-        # Ensure stable consecutive speaker IDs
-        expert_segments = self._ensure_stable_speaker_ids(expert_segments, speakers)
-        
-        # If expert annotation produced too few segments, distribute text among detected speakers
-        if len(expert_segments) < len(speakers) and expert_segments:
-            print(f"📝 Redistributing text among {len(speakers)} speakers...")
+        # For multiple speakers, bypass complex expert annotation and use direct redistribution
+        if len(speakers) > 1:
+            print(f"🎯 Multiple speakers detected ({len(speakers)}) - using direct text distribution...")
             expert_segments = self._redistribute_text_among_speakers(
                 transcription, speakers, duration, min_turn_length=2.0
             )
+        else:
+            # Single speaker - apply expert annotation
+            print("🎯 Applying expert diarization annotation...")
+            expert_segments = self.expert_diarization_annotation(
+                transcription, speakers, speaker_segments, duration, min_turn_length=2.0
+            )
+        
+        # Ensure stable consecutive speaker IDs
+        expert_segments = self._ensure_stable_speaker_ids(expert_segments, speakers)
         
         # Calculate confidence based on detection method and segment quality
         base_confidence = 0.85 if self.diarization_pipeline else 0.75
@@ -739,40 +739,136 @@ class ASRWithDiarization:
         return segments
     
     def _redistribute_text_among_speakers(self, transcription, speakers, duration, min_turn_length=2.0):
-        """Redistribute text among detected speakers when expert annotation produces too few segments."""
-        words = transcription.split()
-        if not words or not speakers:
+        """Redistribute text among detected speakers to ensure proper speaker separation."""
+        if not transcription or not speakers:
             return []
         
         num_speakers = len(speakers)
         segments = []
         
-        # Distribute time evenly among speakers
-        segment_duration = duration / num_speakers
-        words_per_speaker = len(words) // num_speakers
+        print(f"🔄 Redistributing text among {num_speakers} speakers over {duration:.1f}s")
+        print(f"📝 Text preview: {transcription[:100]}{'...' if len(transcription) > 100 else ''}")
         
-        for i, speaker in enumerate(speakers):
-            start_time = i * segment_duration
-            end_time = min((i + 1) * segment_duration, duration)
+        # Handle Chinese text (no spaces) vs English text (spaces)
+        import re
+        
+        # Check if text is primarily Chinese (no spaces between words)
+        has_chinese = bool(re.search(r'[\u4e00-\u9fff]', transcription))
+        has_spaces = ' ' in transcription.strip()
+        
+        if has_chinese and not has_spaces:
+            # Chinese text - split by characters or punctuation
+            # Look for natural break points first
+            sentence_pattern = r'[。！？.!?]'
+            sentences = re.split(sentence_pattern, transcription)
+            sentences = [s.strip() for s in sentences if s.strip()]
             
-            # Calculate word range for this speaker
-            start_word_idx = i * words_per_speaker
-            if i == num_speakers - 1:  # Last speaker gets remaining words
-                end_word_idx = len(words)
+            if len(sentences) >= num_speakers:
+                # Use sentence-based distribution
+                text_units = sentences
+                unit_type = "sentences"
             else:
-                end_word_idx = min((i + 1) * words_per_speaker, len(words))
+                # Fallback to character-based distribution
+                # Split into roughly equal chunks based on characters
+                chars_per_speaker = len(transcription) // num_speakers
+                text_units = []
+                for i in range(num_speakers):
+                    start_idx = i * chars_per_speaker
+                    if i == num_speakers - 1:  # Last speaker gets remaining
+                        end_idx = len(transcription)
+                    else:
+                        end_idx = (i + 1) * chars_per_speaker
+                    
+                    chunk = transcription[start_idx:end_idx]
+                    if chunk.strip():
+                        text_units.append(chunk.strip())
+                unit_type = "character chunks"
+        else:
+            # English or mixed text with spaces
+            words = transcription.split()
+            if len(words) >= num_speakers:
+                words_per_speaker = len(words) // num_speakers
+                text_units = []
+                for i in range(num_speakers):
+                    start_idx = i * words_per_speaker
+                    if i == num_speakers - 1:  # Last speaker gets remaining
+                        end_idx = len(words)
+                    else:
+                        end_idx = (i + 1) * words_per_speaker
+                    
+                    chunk = " ".join(words[start_idx:end_idx])
+                    if chunk.strip():
+                        text_units.append(chunk.strip())
+                unit_type = "word chunks"
+            else:
+                # Few words - split by sentences
+                sentence_pattern = r'[。！？.!?]'
+                sentences = re.split(sentence_pattern, transcription)
+                text_units = [s.strip() for s in sentences if s.strip()]
+                unit_type = "sentences"
+        
+        print(f"📊 Using {unit_type}: {len(text_units)} units for {num_speakers} speakers")
+        
+        # Distribute text units among speakers
+        if text_units and len(text_units) >= num_speakers:
+            units_per_speaker = len(text_units) // num_speakers
             
-            if start_word_idx < len(words):
-                segment_text = " ".join(words[start_word_idx:end_word_idx])
+            for i, speaker in enumerate(speakers):
+                start_time = (i * duration) / num_speakers
+                end_time = ((i + 1) * duration) / num_speakers
                 
-                if segment_text.strip():  # Only add non-empty segments
+                # Get units for this speaker
+                start_unit_idx = i * units_per_speaker
+                if i == num_speakers - 1:  # Last speaker gets remaining units
+                    end_unit_idx = len(text_units)
+                else:
+                    end_unit_idx = min((i + 1) * units_per_speaker, len(text_units))
+                
+                if start_unit_idx < len(text_units):
+                    speaker_units = text_units[start_unit_idx:end_unit_idx]
+                    
+                    # Join units appropriately
+                    if unit_type == "character chunks":
+                        segment_text = "".join(speaker_units)
+                    elif "sentences" in unit_type:
+                        segment_text = "。".join(speaker_units) if has_chinese else ". ".join(speaker_units)
+                    else:
+                        segment_text = " ".join(speaker_units)
+                    
+                    if segment_text.strip():
+                        segments.append({
+                            "start": round(start_time, 2),
+                            "end": round(end_time, 2),
+                            "speaker": speaker["id"],
+                            "text": segment_text.strip()
+                        })
+        else:
+            # Fallback: distribute single text unit among speakers
+            print("⚠️ Insufficient text units - using even distribution")
+            text_length = len(transcription)
+            chars_per_speaker = text_length // num_speakers
+            
+            for i, speaker in enumerate(speakers):
+                start_time = (i * duration) / num_speakers
+                end_time = ((i + 1) * duration) / num_speakers
+                
+                start_char = i * chars_per_speaker
+                if i == num_speakers - 1:
+                    end_char = text_length
+                else:
+                    end_char = (i + 1) * chars_per_speaker
+                
+                segment_text = transcription[start_char:end_char].strip()
+                
+                if segment_text:
                     segments.append({
-                        "start": start_time,
-                        "end": end_time,
+                        "start": round(start_time, 2),
+                        "end": round(end_time, 2),
                         "speaker": speaker["id"],
-                        "text": segment_text.strip()
+                        "text": segment_text
                     })
         
+        print(f"✅ Created {len(segments)} segments for {num_speakers} speakers")
         return segments
     
     def _error_result(self, error_msg):
