@@ -300,14 +300,14 @@ class ASRWithDiarization:
                 prev_energy = prev_features[0]
                 energy_ratio = abs(current_energy - prev_energy) / (prev_energy + 1e-8)
                 
-                # Balanced aggressive thresholds for speaker change detection
-                if (feature_diff_normalized > 0.25 or  # Moderate threshold for feature changes
-                    energy_ratio > 1.2 or             # Moderate energy change
-                    abs(current_features[2] - prev_features[2]) > 400):  # Spectral centroid jump
-                    
-                    # Additional check: ensure minimum segment length (3 seconds)
-                    if i - speaker_changes[-1] >= 12:  # 12 frames = 3 seconds
-                        speaker_changes.append(i)
+                            # Very conservative thresholds for speaker change detection
+            if (feature_diff_normalized > 0.6 or  # Much higher threshold for feature changes
+                energy_ratio > 2.5 or             # Much higher energy change required
+                abs(current_features[2] - prev_features[2]) > 800):  # Even larger spectral centroid jump
+                
+                # Very strict minimum segment length (8 seconds)
+                if i - speaker_changes[-1] >= 32:  # 32 frames = 8 seconds
+                    speaker_changes.append(i)
             
             # Force reasonable number of speakers based on audio length
             max_reasonable_speakers = min(8, max(2, int(duration / 15)))  # 1 speaker per 15 seconds, max 8
@@ -658,17 +658,17 @@ class ASRWithDiarization:
             speakers = speakers[:max_speakers]
             speaker_segments = [s for s in speaker_segments if int(s["speaker"].split("_")[1]) <= max_speakers]
         
-        # For multiple speakers, bypass complex expert annotation and use direct redistribution
-        if len(speakers) > 1:
-            print(f"🎯 Multiple speakers detected ({len(speakers)}) - using direct text distribution...")
-            expert_segments = self._redistribute_text_among_speakers(
-                transcription, speakers, duration, min_turn_length=2.0
+        # For multiple speakers, use timing-based text alignment instead of arbitrary redistribution
+        if len(speakers) > 1 and speaker_segments:
+            print(f"🎯 Multiple speakers detected ({len(speakers)}) - using timing-based text alignment...")
+            expert_segments = self._align_text_with_speaker_timing(
+                transcription, speakers, speaker_segments, duration
             )
         else:
-            # Single speaker - apply expert annotation
-            print("🎯 Applying expert diarization annotation...")
-            expert_segments = self.expert_diarization_annotation(
-                transcription, speakers, speaker_segments, duration, min_turn_length=2.0
+            # Single speaker or no segments - use redistribution
+            print("🎯 Using text redistribution (single speaker or no timing segments)...")
+            expert_segments = self._redistribute_text_among_speakers(
+                transcription, speakers, duration, min_turn_length=2.0
             )
         
         # Ensure stable consecutive speaker IDs
@@ -774,15 +774,19 @@ class ASRWithDiarization:
                 text_units = []
                 for i in range(num_speakers):
                     start_idx = i * chars_per_speaker
-                    if i == num_speakers - 1:  # Last speaker gets remaining
+                    if i == num_speakers - 1:  # Last speaker gets ALL remaining characters
                         end_idx = len(transcription)
                     else:
                         end_idx = (i + 1) * chars_per_speaker
                     
                     chunk = transcription[start_idx:end_idx]
-                    if chunk.strip():
-                        text_units.append(chunk.strip())
+                    if chunk:  # Don't strip here, keep all characters
+                        text_units.append(chunk)
                 unit_type = "character chunks"
+                
+                # Verify we didn't lose any text
+                total_chars = sum(len(unit) for unit in text_units)
+                print(f"📊 Character verification: {total_chars}/{len(transcription)} chars preserved")
         else:
             # English or mixed text with spaces
             words = transcription.split()
@@ -827,7 +831,7 @@ class ASRWithDiarization:
                 if start_unit_idx < len(text_units):
                     speaker_units = text_units[start_unit_idx:end_unit_idx]
                     
-                    # Join units appropriately
+                    # Join units appropriately - preserve all content
                     if unit_type == "character chunks":
                         segment_text = "".join(speaker_units)
                     elif "sentences" in unit_type:
@@ -835,16 +839,24 @@ class ASRWithDiarization:
                     else:
                         segment_text = " ".join(speaker_units)
                     
-                    if segment_text.strip():
+                    if segment_text:  # Keep all content, minimal processing
                         segments.append({
                             "start": round(start_time, 2),
                             "end": round(end_time, 2),
                             "speaker": speaker["id"],
-                            "text": segment_text.strip()
+                            "text": segment_text.strip() if segment_text.strip() else segment_text
                         })
+        
+        # Final verification: check total text preservation
+        if segments:
+            total_output = "".join([seg["text"] for seg in segments])
+            original_no_spaces = transcription.replace(" ", "")
+            output_no_spaces = total_output.replace(" ", "")
+            preservation_rate = len(output_no_spaces) / len(original_no_spaces) * 100 if original_no_spaces else 0
+            print(f"📊 Text preservation: {preservation_rate:.1f}% ({len(output_no_spaces)}/{len(original_no_spaces)} chars)")
         else:
             # Fallback: distribute single text unit among speakers
-            print("⚠️ Insufficient text units - using even distribution")
+            print("⚠️ Insufficient text units - using even character distribution")
             text_length = len(transcription)
             chars_per_speaker = text_length // num_speakers
             
@@ -853,22 +865,121 @@ class ASRWithDiarization:
                 end_time = ((i + 1) * duration) / num_speakers
                 
                 start_char = i * chars_per_speaker
-                if i == num_speakers - 1:
+                if i == num_speakers - 1:  # Last speaker gets ALL remaining
                     end_char = text_length
                 else:
                     end_char = (i + 1) * chars_per_speaker
                 
-                segment_text = transcription[start_char:end_char].strip()
+                segment_text = transcription[start_char:end_char]
                 
-                if segment_text:
+                if segment_text:  # Keep all content, no stripping
                     segments.append({
                         "start": round(start_time, 2),
                         "end": round(end_time, 2),
                         "speaker": speaker["id"],
                         "text": segment_text
                     })
+            
+            # Verify all text is preserved
+            total_preserved = "".join([seg["text"] for seg in segments])
+            print(f"📊 Text preservation check: {len(total_preserved)}/{len(transcription)} chars")
         
         print(f"✅ Created {len(segments)} segments for {num_speakers} speakers")
+        return segments
+    
+    def _align_text_with_speaker_timing(self, transcription, speakers, speaker_segments, duration):
+        """Align text with actual speaker timing segments instead of arbitrary redistribution."""
+        if not transcription or not speakers or not speaker_segments:
+            return []
+        
+        print(f"🕐 Aligning text with {len(speaker_segments)} timing segments...")
+        
+        # Sort speaker segments by start time
+        sorted_segments = sorted(speaker_segments, key=lambda x: x.get('start', 0))
+        
+        # Handle Chinese text (no spaces) vs English text (spaces)
+        import re
+        has_chinese = bool(re.search(r'[\u4e00-\u9fff]', transcription))
+        
+        if has_chinese:
+            # For Chinese, estimate characters per second
+            total_chars = len(transcription)
+            chars_per_second = total_chars / duration if duration > 0 else 1
+            print(f"📊 Chinese text: {total_chars} chars, ~{chars_per_second:.1f} chars/sec")
+            
+            segments = []
+            used_chars = 0
+            
+            for i, segment in enumerate(sorted_segments):
+                start_time = segment.get('start', 0)
+                end_time = segment.get('end', duration)
+                speaker_id = segment.get('speaker', f"SPEAKER_{i+1}")
+                
+                # Calculate how many characters for this time segment
+                segment_duration = end_time - start_time
+                segment_chars = int(segment_duration * chars_per_second)
+                
+                # Get text for this segment
+                if i == len(sorted_segments) - 1:  # Last segment gets remaining text
+                    segment_text = transcription[used_chars:]
+                else:
+                    end_char = min(used_chars + segment_chars, len(transcription))
+                    segment_text = transcription[used_chars:end_char]
+                
+                if segment_text:
+                    segments.append({
+                        "start": round(start_time, 2),
+                        "end": round(end_time, 2),
+                        "speaker": speaker_id,
+                        "text": segment_text.strip()
+                    })
+                    used_chars += len(segment_text)
+                    print(f"🎭 {speaker_id}: {start_time:.1f}-{end_time:.1f}s ({len(segment_text)} chars)")
+        
+        else:
+            # For English, estimate words per second
+            words = transcription.split()
+            total_words = len(words)
+            words_per_second = total_words / duration if duration > 0 else 1
+            print(f"📊 English text: {total_words} words, ~{words_per_second:.1f} words/sec")
+            
+            segments = []
+            used_words = 0
+            
+            for i, segment in enumerate(sorted_segments):
+                start_time = segment.get('start', 0)
+                end_time = segment.get('end', duration)
+                speaker_id = segment.get('speaker', f"SPEAKER_{i+1}")
+                
+                # Calculate how many words for this time segment
+                segment_duration = end_time - start_time
+                segment_words = int(segment_duration * words_per_second)
+                
+                # Get words for this segment
+                if i == len(sorted_segments) - 1:  # Last segment gets remaining words
+                    segment_text = " ".join(words[used_words:])
+                else:
+                    end_word = min(used_words + segment_words, len(words))
+                    segment_text = " ".join(words[used_words:end_word])
+                
+                if segment_text:
+                    segments.append({
+                        "start": round(start_time, 2),
+                        "end": round(end_time, 2),
+                        "speaker": speaker_id,
+                        "text": segment_text.strip()
+                    })
+                    used_words += len(segment_text.split())
+                    print(f"🎭 {speaker_id}: {start_time:.1f}-{end_time:.1f}s ({len(segment_text.split())} words)")
+        
+        # Verify text preservation
+        if segments:
+            total_output = "".join([seg["text"] for seg in segments]) if has_chinese else " ".join([seg["text"] for seg in segments])
+            original_clean = transcription.replace(" ", "") if has_chinese else transcription
+            output_clean = total_output.replace(" ", "") if has_chinese else total_output
+            preservation_rate = len(output_clean) / len(original_clean) * 100 if original_clean else 0
+            print(f"📊 Timing-based alignment: {preservation_rate:.1f}% text preserved")
+        
         return segments
     
     def _error_result(self, error_msg):
