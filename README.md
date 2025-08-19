@@ -5,10 +5,12 @@ This project sets up [FireRedASR](https://huggingface.co/FireRedTeam/FireRedASR-
 ## Features
 
 - 🎯 High-accuracy speech recognition using FireRedASR-AED-L model
+- 🎭 **NEW: Integrated speaker diarization** - identify who spoke when
 - 🔄 Automatic audio format conversion to required 16kHz WAV format
 - 💾 GPU/CPU fallback handling for memory constraints
 - 📁 Batch processing of multiple audio files
-- 📄 JSON output with detailed transcription results
+- 📄 JSON output with speaker labels, segments, and transcriptions
+- ⏱️ No duration limits with automatic chunking for long audio
 - 🛡️ Error handling and recovery mechanisms
 
 ## Requirements
@@ -64,24 +66,38 @@ sudo apt install ffmpeg
 which ffmpeg
 ```
 
+### 5. Optional: Setup Speaker Diarization
+
+For speaker identification capabilities:
+
+```bash
+# Run the diarization setup script
+./setup_diarization.sh
+
+# Optional: Setup HuggingFace token for advanced diarization
+huggingface-cli login
+```
+
 ## Usage
 
 ### Basic Usage
 
-Process all audio files in the `audio_sample` folder:
-
+**Option 1: Speech-to-Text Only**
 ```bash
-# Activate environment
-conda activate fireredasr
+# Process audio files for transcription
+python audio_processor.py --file audio_sample/example.mp3
+```
 
-# Set environment variables
-cd FireRedASR
-export PATH=$PWD/fireredasr/:$PWD/fireredasr/utils/:$PATH
-export PYTHONPATH=$PWD/:$PYTHONPATH
+**Option 2: Speech-to-Text + Speaker Diarization**
+```bash
+# Process audio with speaker identification
+python asr_with_diarization.py --file audio_sample/conversation.mp3
 
-# Run transcription
-cd ..
-python audio_processor.py
+# With speaker limit
+python asr_with_diarization.py --file meeting.mp3 --max_speakers 3
+
+# Basic diarization (no HuggingFace token needed)
+python asr_with_diarization.py --file audio.mp3 --no_hf_token
 ```
 
 ### Advanced Usage
@@ -139,26 +155,54 @@ Original files are preserved; only temporary conversion files are created.
 |-------|---------|-----------|-----------|-------------|---------|
 | FireRedASR-AED | 1.1B | 0.55% | 2.52% | 4.88% | 3.18% |
 
-## Output Format
+## Output Formats
 
-Results are saved as JSON with the following structure:
-
+### ASR Only Output
 ```json
 [
   {
     "file": "audio_sample/example.mp3",
-    "uttid": "example",
+    "uttid": "example", 
     "transcription": "转录的文本内容",
+    "duration_seconds": 45.2,
     "timestamp": "2025-01-24T10:30:00.000000"
-  },
-  {
-    "file": "audio_sample/failed.mp3",
-    "uttid": "failed",
-    "transcription": null,
-    "error": "Transcription failed",
-    "timestamp": "2025-01-24T10:31:00.000000"
   }
 ]
+```
+
+### ASR + Diarization Output
+```json
+{
+  "speakers": [
+    {"id": "SPEAKER_1", "description": "Speaker identified by voice characteristics"},
+    {"id": "SPEAKER_2", "description": "Speaker identified by voice characteristics"}
+  ],
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 5.2,
+      "speaker": "SPEAKER_1",
+      "text": "Hello, how are you today?"
+    },
+    {
+      "start": 5.2,
+      "end": 10.1, 
+      "speaker": "SPEAKER_2",
+      "text": "I'm doing well, thank you for asking."
+    }
+  ],
+  "summary": {
+    "num_speakers": 2,
+    "notes": "Processed 120.5s audio. Advanced diarization used.",
+    "confidence": 0.85
+  },
+  "metadata": {
+    "file": "audio_sample/conversation.mp3",
+    "duration_seconds": 120.5,
+    "transcription_full": "Complete transcription...",
+    "timestamp": "2025-01-24T10:30:00.000000"
+  }
+}
 ```
 
 ## Memory Management
@@ -173,16 +217,19 @@ The system automatically handles memory constraints:
 
 ```
 Medwhisper/
-├── audio_sample/           # Input audio files
+├── audio_sample/              # Input audio files
 │   ├── bullet.mp3
 │   └── hinton.mp3
-├── FireRedASR/             # Cloned repository
-│   ├── fireredasr/         # Core library
-│   ├── pretrained_models/  # Downloaded models
+├── FireRedASR/                # Cloned repository
+│   ├── fireredasr/            # Core library
+│   ├── pretrained_models/     # Downloaded models
 │   └── requirements.txt
-├── audio_processor.py      # Main processing script
-├── run_transcription.py    # Simple runner
-└── README.md              # This file
+├── audio_processor.py         # ASR-only processing
+├── asr_with_diarization.py    # ASR + Speaker diarization
+├── setup_diarization.sh       # Diarization setup script
+├── test_asr_diarization.py    # Test and demo script
+├── run_transcription.py       # Simple runner
+└── README.md                  # This file
 ```
 
 ## Troubleshooting

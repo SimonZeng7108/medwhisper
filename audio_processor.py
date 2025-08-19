@@ -66,6 +66,28 @@ class AudioProcessor:
             print(f"Error loading model: {e}")
             raise
             
+    def get_audio_duration(self, audio_path):
+        """
+        Get audio duration using ffprobe.
+        
+        Args:
+            audio_path (str): Path to audio file
+            
+        Returns:
+            float: Duration in seconds, or 0 if error
+        """
+        try:
+            cmd = [
+                "ffprobe", "-v", "quiet", "-show_entries", "format=duration",
+                "-of", "csv=p=0", audio_path
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode == 0:
+                return float(result.stdout.strip())
+            return 0
+        except Exception:
+            return 0
+    
     def convert_audio_format(self, input_path, output_path):
         """
         Convert audio to 16kHz 16-bit PCM format using ffmpeg.
@@ -94,6 +116,57 @@ class AudioProcessor:
         except Exception as e:
             print(f"✗ Exception during conversion of {input_path}: {e}")
             return False
+    
+    def split_audio_chunks(self, audio_path, chunk_duration=50):
+        """
+        Split long audio into chunks for processing.
+        
+        Args:
+            audio_path (str): Path to audio file
+            chunk_duration (int): Duration of each chunk in seconds
+            
+        Returns:
+            list: List of chunk file paths
+        """
+        duration = self.get_audio_duration(audio_path)
+        if duration <= chunk_duration:
+            return [audio_path]
+        
+        chunks = []
+        uttid = Path(audio_path).stem
+        
+        try:
+            num_chunks = int(duration / chunk_duration) + 1
+            print(f"📝 Splitting {audio_path} ({duration:.1f}s) into {num_chunks} chunks...")
+            
+            for i in range(num_chunks):
+                start_time = i * chunk_duration
+                chunk_path = self.temp_dir / f"{uttid}_chunk_{i:03d}.wav"
+                
+                cmd = [
+                    "ffmpeg", "-y", "-i", audio_path,
+                    "-ss", str(start_time), "-t", str(chunk_duration),
+                    "-ar", "16000", "-ac", "1", "-acodec", "pcm_s16le",
+                    "-f", "wav", str(chunk_path)
+                ]
+                
+                result = subprocess.run(cmd, capture_output=True, text=True)
+                if result.returncode == 0:
+                    # Check if chunk has meaningful audio content
+                    chunk_duration_actual = self.get_audio_duration(str(chunk_path))
+                    if chunk_duration_actual > 0.5:  # At least 0.5 seconds
+                        chunks.append(str(chunk_path))
+                        print(f"  ✓ Created chunk {i+1}: {chunk_duration_actual:.1f}s")
+                    else:
+                        chunk_path.unlink()  # Remove empty chunk
+                else:
+                    print(f"  ✗ Failed to create chunk {i+1}")
+                    
+            return chunks
+            
+        except Exception as e:
+            print(f"✗ Error splitting audio: {e}")
+            return [audio_path]
             
     def transcribe_audio(self, wav_path, uttid, use_gpu=1):
         """
@@ -138,6 +211,169 @@ class AudioProcessor:
                 print(f"✗ Error transcribing {wav_path}: {e}")
                 return None
             
+    def process_audio_files(self, audio_paths, output_file=None):
+        """
+        Process specified audio files (supports unlimited duration through chunking).
+        
+        Args:
+            audio_paths (list): List of audio file paths to process
+            output_file (str): Path to output JSON file (optional)
+        """
+        if not audio_paths:
+            print("No audio files specified")
+            return
+            
+        print(f"📁 Processing {len(audio_paths)} audio file(s) with unlimited duration support")
+        print("🌍 Languages supported: Mandarin Chinese, Chinese dialects, English")
+        print("⏱️ No duration limits (automatic chunking for long files)")
+        print("")
+        
+        # Show files to be processed
+        for i, audio_file in enumerate(audio_paths, 1):
+            duration = self.get_audio_duration(audio_file)
+            print(f"  {i}. {audio_file} ({duration:.1f}s)")
+        print("")
+        
+        # Load model if not already loaded
+        if self.model is None:
+            self.load_model()
+            
+        results = []
+        successful_transcriptions = 0
+        
+        for i, audio_file in enumerate(audio_paths, 1):
+            print(f"\n[{i}/{len(audio_paths)}] Processing: {audio_file}")
+            
+            # Generate utterance ID from filename
+            uttid = Path(audio_file).stem
+            duration = self.get_audio_duration(audio_file)
+            
+            # Check if audio needs chunking
+            if duration > 50:  # Split if longer than 50 seconds
+                print(f"⏱️ Long audio detected ({duration:.1f}s), using chunking approach...")
+                
+                # Split into chunks
+                chunks = self.split_audio_chunks(audio_file)
+                
+                if chunks:
+                    chunk_transcriptions = []
+                    
+                    for j, chunk_path in enumerate(chunks):
+                        chunk_uttid = f"{uttid}_chunk_{j:03d}"
+                        print(f"  📝 Processing chunk {j+1}/{len(chunks)}: {Path(chunk_path).name}")
+                        
+                        transcription = self.transcribe_audio(chunk_path, chunk_uttid, use_gpu=1)
+                        
+                        if transcription:
+                            chunk_transcriptions.append(transcription)
+                            print(f"    ✓ Chunk transcription: {transcription[:100]}{'...' if len(transcription) > 100 else ''}")
+                        else:
+                            print(f"    ✗ Failed to transcribe chunk {j+1}")
+                        
+                        # Clean up chunk file
+                        if Path(chunk_path).exists():
+                            Path(chunk_path).unlink()
+                    
+                    # Combine chunk transcriptions
+                    if chunk_transcriptions:
+                        combined_transcription = " ".join(chunk_transcriptions)
+                        print(f"✓ Combined transcription ({len(chunks)} chunks): {combined_transcription}")
+                        
+                        results.append({
+                            "file": audio_file,
+                            "uttid": uttid,
+                            "transcription": combined_transcription,
+                            "duration_seconds": duration,
+                            "chunks_processed": len(chunks),
+                            "timestamp": datetime.now().isoformat()
+                        })
+                        successful_transcriptions += 1
+                    else:
+                        print(f"✗ Failed to transcribe any chunks from {audio_file}")
+                        results.append({
+                            "file": audio_file,
+                            "uttid": uttid,
+                            "transcription": None,
+                            "error": "All chunks failed transcription",
+                            "duration_seconds": duration,
+                            "chunks_attempted": len(chunks),
+                            "timestamp": datetime.now().isoformat()
+                        })
+                else:
+                    print(f"✗ Failed to split {audio_file} into chunks")
+                    results.append({
+                        "file": audio_file,
+                        "uttid": uttid,
+                        "transcription": None,
+                        "error": "Audio chunking failed",
+                        "duration_seconds": duration,
+                        "timestamp": datetime.now().isoformat()
+                    })
+            else:
+                # Standard processing for short files
+                wav_path = self.temp_dir / f"{uttid}.wav"
+                if self.convert_audio_format(audio_file, str(wav_path)):
+                    # Transcribe
+                    transcription = self.transcribe_audio(str(wav_path), uttid, use_gpu=1)
+                    
+                    if transcription:
+                        print(f"✓ Transcription: {transcription}")
+                        results.append({
+                            "file": audio_file,
+                            "uttid": uttid,
+                            "transcription": transcription,
+                            "duration_seconds": duration,
+                            "timestamp": datetime.now().isoformat()
+                        })
+                        successful_transcriptions += 1
+                    else:
+                        print(f"✗ Failed to transcribe {audio_file}")
+                        results.append({
+                            "file": audio_file,
+                            "uttid": uttid,
+                            "transcription": None,
+                            "error": "Transcription failed",
+                            "duration_seconds": duration,
+                            "timestamp": datetime.now().isoformat()
+                        })
+                        
+                    # Clean up temporary WAV file
+                    if wav_path.exists():
+                        wav_path.unlink()
+                else:
+                    results.append({
+                        "file": audio_file,
+                        "uttid": uttid,
+                        "transcription": None,
+                        "error": "Audio conversion failed",
+                        "duration_seconds": duration,
+                        "timestamp": datetime.now().isoformat()
+                    })
+                
+        # Save results
+        if output_file is None:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            output_file = f"transcription_results_{timestamp}.json"
+            
+        with open(output_file, 'w', encoding='utf-8') as f:
+            json.dump(results, f, indent=2, ensure_ascii=False)
+            
+        print(f"\n" + "="*60)
+        print(f"🎉 PROCESSING COMPLETE")
+        print(f"Total files: {len(audio_paths)}")
+        print(f"Successful transcriptions: {successful_transcriptions}")
+        print(f"Failed transcriptions: {len(audio_paths) - successful_transcriptions}")
+        print(f"Results saved to: {output_file}")
+        print(f"🌍 Supported languages: Mandarin Chinese, Chinese dialects, English")
+        print(f"⏱️ No duration limits applied (chunking used for long files)")
+        print(f"="*60)
+        
+        # Clean up temp directory
+        if self.temp_dir.exists():
+            for temp_file in self.temp_dir.iterdir():
+                temp_file.unlink()
+            self.temp_dir.rmdir()
+            
     def process_audio_folder(self, audio_folder="audio_sample", output_file=None):
         """
         Process all audio files in the specified folder.
@@ -158,88 +394,64 @@ class AudioProcessor:
             print(f"No audio files found in {audio_folder}")
             return
             
-        print(f"Found {len(audio_files)} audio files to process")
+        print(f"Found {len(audio_files)} audio files in {audio_folder}")
+        self.process_audio_files(audio_files, output_file)
         
-        # Load model if not already loaded
-        if self.model is None:
-            self.load_model()
-            
-        results = []
-        successful_transcriptions = 0
+    def process_single_file(self, audio_file, output_file=None):
+        """
+        Process a single audio file.
         
-        for i, audio_file in enumerate(audio_files, 1):
-            print(f"\n[{i}/{len(audio_files)}] Processing: {audio_file}")
+        Args:
+            audio_file (str): Path to audio file
+            output_file (str): Path to output JSON file (optional)
+        """
+        if not os.path.exists(audio_file):
+            print(f"❌ Error: Audio file '{audio_file}' does not exist")
+            return
             
-            # Generate utterance ID from filename
-            uttid = Path(audio_file).stem
-            
-            # Convert to WAV format
-            wav_path = self.temp_dir / f"{uttid}.wav"
-            if self.convert_audio_format(audio_file, str(wav_path)):
-                # Transcribe
-                transcription = self.transcribe_audio(str(wav_path), uttid, use_gpu=1)
-                
-                if transcription:
-                    print(f"✓ Transcription: {transcription}")
-                    results.append({
-                        "file": audio_file,
-                        "uttid": uttid,
-                        "transcription": transcription,
-                        "timestamp": datetime.now().isoformat()
-                    })
-                    successful_transcriptions += 1
-                else:
-                    print(f"✗ Failed to transcribe {audio_file}")
-                    results.append({
-                        "file": audio_file,
-                        "uttid": uttid,
-                        "transcription": None,
-                        "error": "Transcription failed",
-                        "timestamp": datetime.now().isoformat()
-                    })
-                    
-                # Clean up temporary WAV file
-                if wav_path.exists():
-                    wav_path.unlink()
-            else:
-                results.append({
-                    "file": audio_file,
-                    "uttid": uttid,
-                    "transcription": None,
-                    "error": "Audio conversion failed",
-                    "timestamp": datetime.now().isoformat()
-                })
-                
-        # Save results
-        if output_file is None:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            output_file = f"transcription_results_{timestamp}.json"
-            
-        with open(output_file, 'w', encoding='utf-8') as f:
-            json.dump(results, f, indent=2, ensure_ascii=False)
-            
-        print(f"\n" + "="*60)
-        print(f"PROCESSING COMPLETE")
-        print(f"Total files: {len(audio_files)}")
-        print(f"Successful transcriptions: {successful_transcriptions}")
-        print(f"Failed transcriptions: {len(audio_files) - successful_transcriptions}")
-        print(f"Results saved to: {output_file}")
-        print(f"="*60)
-        
-        # Clean up temp directory
-        if self.temp_dir.exists():
-            for temp_file in self.temp_dir.iterdir():
-                temp_file.unlink()
-            self.temp_dir.rmdir()
+        print(f"🎵 Processing single file: {audio_file}")
+        self.process_audio_files([audio_file], output_file)
 
 
 def main():
     """Main function to run the audio processor."""
     import argparse
     
-    parser = argparse.ArgumentParser(description="Process audio files with FireRedASR")
-    parser.add_argument("--audio_folder", default="audio_sample", 
-                       help="Path to folder containing audio files (default: audio_sample)")
+    parser = argparse.ArgumentParser(
+        description="Process audio files with FireRedASR - Supports multiple languages and unlimited duration",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Process entire folder (default)
+  python audio_processor.py
+  
+  # Process specific file
+  python audio_processor.py --file audio_sample/hinton.mp3
+  
+  # Process multiple specific files
+  python audio_processor.py --files audio_sample/file1.mp3 audio_sample/file2.wav
+  
+  # Process folder with custom output
+  python audio_processor.py --audio_folder my_audio --output my_results.json
+  
+  # Force CPU usage for memory constraints
+  python audio_processor.py --file large_audio.mp3 --gpu 0
+
+Supported Languages: Mandarin Chinese, Chinese dialects, English
+No Duration Limits: Automatic chunking for long audio files
+        """
+    )
+    
+    # Input options (mutually exclusive)
+    input_group = parser.add_mutually_exclusive_group()
+    input_group.add_argument("--file", 
+                           help="Process single audio file")
+    input_group.add_argument("--files", nargs="+",
+                           help="Process multiple specific audio files")
+    input_group.add_argument("--audio_folder", default="audio_sample", 
+                           help="Process all audio files in folder (default: audio_sample)")
+    
+    # Other options
     parser.add_argument("--model_dir", default="FireRedASR/pretrained_models/FireRedASR-AED-L",
                        help="Path to FireRedASR model directory")
     parser.add_argument("--output", default=None,
@@ -249,28 +461,73 @@ def main():
     
     args = parser.parse_args()
     
-    # Check if audio folder exists
-    if not os.path.exists(args.audio_folder):
-        print(f"Error: Audio folder '{args.audio_folder}' does not exist")
-        sys.exit(1)
+    # Determine which files to process
+    if args.file:
+        # Single file mode
+        if not os.path.exists(args.file):
+            print(f"❌ Error: Audio file '{args.file}' does not exist")
+            sys.exit(1)
+        audio_files = [args.file]
+        print(f"🎵 Single file mode: {args.file}")
+        
+    elif args.files:
+        # Multiple files mode
+        audio_files = []
+        for file_path in args.files:
+            if os.path.exists(file_path):
+                audio_files.append(file_path)
+            else:
+                print(f"⚠️ Warning: File '{file_path}' does not exist, skipping...")
+        
+        if not audio_files:
+            print("❌ Error: No valid audio files found")
+            sys.exit(1)
+            
+        print(f"📁 Multiple files mode: {len(audio_files)} files")
+        
+    else:
+        # Folder mode (default)
+        if not os.path.exists(args.audio_folder):
+            print(f"❌ Error: Audio folder '{args.audio_folder}' does not exist")
+            sys.exit(1)
+            
+        # Find audio files in folder
+        audio_extensions = ["*.mp3", "*.wav", "*.m4a", "*.flac", "*.ogg"]
+        audio_files = []
+        for ext in audio_extensions:
+            audio_files.extend(glob.glob(os.path.join(args.audio_folder, ext)))
+            
+        if not audio_files:
+            print(f"❌ No audio files found in '{args.audio_folder}'")
+            sys.exit(1)
+            
+        print(f"📁 Folder mode: {len(audio_files)} files in {args.audio_folder}")
         
     # Check if model directory exists
     if not os.path.exists(args.model_dir):
-        print(f"Error: Model directory '{args.model_dir}' does not exist")
+        print(f"❌ Error: Model directory '{args.model_dir}' does not exist")
         print("Make sure you have downloaded the FireRedASR-AED-L model")
         sys.exit(1)
         
-    # Check if ffmpeg is available
-    try:
-        subprocess.run(["ffmpeg", "-version"], capture_output=True, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("Error: ffmpeg is not installed or not in PATH")
-        print("Please install ffmpeg to convert audio files")
-        sys.exit(1)
+    # Check if ffmpeg and ffprobe are available
+    for tool in ["ffmpeg", "ffprobe"]:
+        try:
+            subprocess.run([tool, "-version"], capture_output=True, check=True)
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            print(f"❌ Error: {tool} is not installed or not in PATH")
+            print(f"Please install {tool} to process audio files")
+            sys.exit(1)
+    
+    print("🔥 FireRedASR Audio Processor")
+    print("============================")
+    print("🌍 Languages: Mandarin Chinese, Chinese dialects, English")
+    print("⏱️ Duration: No limits (automatic chunking)")
+    print(f"🖥️ Processing: {'GPU' if args.gpu else 'CPU'}")
+    print("")
         
     # Create and run processor
     processor = AudioProcessor(args.model_dir)
-    processor.process_audio_folder(args.audio_folder, args.output)
+    processor.process_audio_files(audio_files, args.output)
 
 
 if __name__ == "__main__":
