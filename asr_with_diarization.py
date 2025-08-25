@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
 """
-Integrated ASR + Speaker Diarization Pipeline using FireRedASR
-============================================================
+Integrated ASR + Speaker Diarization Pipeline using FireRedASR + pyannote 3.1
+============================================================================
 
-This script combines FireRedASR speech-to-text with speaker diarization
-to provide both transcription and speaker identification in one pipeline.
+This script combines FireRedASR speech-to-text with the latest pyannote.audio 3.1
+speaker diarization to provide both transcription and speaker identification.
 
 Features:
 - Speech-to-text using FireRedASR-AED-L
-- Speaker diarization using pyannote.audio
+- Latest pyannote speaker-diarization-3.1 with pure PyTorch (no onnxruntime)
+- GPU acceleration support for faster processing
+- Progress monitoring and memory-based processing
+- Advanced speaker number control (min_speakers, max_speakers)
 - Aligned output with speaker labels and timestamps
 - Support for multiple languages (Chinese, dialects, English)
 - No duration limits with automatic chunking
+
+Requirements:
+1. pip install pyannote.audio==3.1
+2. Accept pyannote/segmentation-3.0 user conditions at https://hf.co/pyannote/segmentation-3.0
+3. Accept pyannote/speaker-diarization-3.1 user conditions at https://hf.co/pyannote/speaker-diarization-3.1
+4. Create HuggingFace access token at https://hf.co/settings/tokens
+5. Set HUGGINGFACE_ACCESS_TOKEN environment variable
 
 Author: Generated for Medwhisper project
 Date: 2025
@@ -71,6 +81,55 @@ class ASRWithDiarization:
         if DIARIZATION_AVAILABLE:
             self._load_diarization_model(use_hf_token)
     
+    @staticmethod
+    def check_requirements():
+        """Check and display pyannote.audio 3.1 requirements."""
+        print("🔍 Checking pyannote.audio 3.1 requirements...")
+        
+        # Check pyannote.audio version
+        try:
+            import pyannote.audio
+            version = getattr(pyannote.audio, '__version__', 'unknown')
+            print(f"✅ pyannote.audio version: {version}")
+            
+            if version.startswith('3.1'):
+                print("✅ pyannote.audio 3.1 detected - optimal version!")
+            elif version.startswith('3.'):
+                print("⚠️ pyannote.audio 3.x detected - consider upgrading to 3.1")
+            else:
+                print("⚠️ pyannote.audio version may be outdated - recommended: 3.1")
+                
+        except ImportError:
+            print("❌ pyannote.audio not installed")
+            print("   Install with: pip install pyannote.audio")
+            return False
+        
+        # Check HuggingFace token
+        hf_token = os.getenv('HUGGINGFACE_ACCESS_TOKEN')
+        if hf_token and hf_token != 'HUGGINGFACE_ACCESS_TOKEN_GOES_HERE':
+            print("✅ HuggingFace access token found")
+        else:
+            print("⚠️ HuggingFace access token not set")
+            print("   1. Get token from: https://hf.co/settings/tokens")
+            print("   2. Set environment variable: export HUGGINGFACE_ACCESS_TOKEN=your_token")
+            print("   3. Accept model conditions:")
+            print("      - https://hf.co/pyannote/segmentation-3.0")
+            print("      - https://hf.co/pyannote/speaker-diarization-3.1")
+        
+        # Check GPU availability
+        try:
+            import torch
+            if torch.cuda.is_available():
+                gpu_name = torch.cuda.get_device_name()
+                print(f"✅ GPU available: {gpu_name}")
+            else:
+                print("💻 No GPU detected - will use CPU processing")
+        except ImportError:
+            print("⚠️ PyTorch not available for GPU detection")
+        
+        print("")
+        return True
+    
     def _load_asr_model(self):
         """Load FireRedASR model."""
         if not FIRERED_AVAILABLE:
@@ -85,37 +144,82 @@ class ASRWithDiarization:
             raise
     
     def _load_diarization_model(self, use_hf_token=True):
-        """Load speaker diarization model with aggressive settings."""
+        """Load latest pyannote speaker diarization model 3.1 with optimal settings."""
         try:
-            print("🎭 Loading speaker diarization model...")
+            print("🎭 Loading pyannote speaker-diarization-3.1...")
             
             if use_hf_token:
-                # Use HuggingFace token with aggressive parameters
-                self.diarization_pipeline = Pipeline.from_pretrained(
-                    "pyannote/speaker-diarization-3.1",
-                    use_auth_token=True  # Requires HuggingFace token
-                )
+                # Import additional components for improved functionality
+                try:
+                    from pyannote.audio.pipelines.utils.hook import ProgressHook
+                    from pyannote.core import Segment, Annotation
+                    import torchaudio
+                    self.has_advanced_features = True
+                except ImportError as ie:
+                    print(f"⚠️ Some advanced features not available: {ie}")
+                    self.has_advanced_features = False
                 
-                # Make diarization more aggressive - detect more speaker changes
-                if hasattr(self.diarization_pipeline, '_segmentation'):
-                    # Lower onset/offset thresholds to detect more speaker changes
-                    self.diarization_pipeline._segmentation.onset = 0.3  # Default: 0.5
-                    self.diarization_pipeline._segmentation.offset = 0.2  # Default: 0.4
+                # Load the latest pyannote model using exact HuggingFace format
+                # Note: You need to set HUGGINGFACE_ACCESS_TOKEN environment variable
+                # or replace "HUGGINGFACE_ACCESS_TOKEN_GOES_HERE" with your actual token
+                import os
+                hf_token = os.getenv('HUGGINGFACE_ACCESS_TOKEN', 'HUGGINGFACE_ACCESS_TOKEN_GOES_HERE')
                 
-                if hasattr(self.diarization_pipeline, '_clustering'):
-                    # More sensitive clustering to separate speakers
-                    self.diarization_pipeline._clustering.threshold = 0.6  # Default: 0.7
-                    
-                print("✅ Aggressive diarization model loaded")
+                if hf_token == 'HUGGINGFACE_ACCESS_TOKEN_GOES_HERE':
+                    print("⚠️ Please set HUGGINGFACE_ACCESS_TOKEN environment variable")
+                    print("   or get token from: https://hf.co/settings/tokens")
+                    # Try without token first
+                    try:
+                        self.diarization_pipeline = Pipeline.from_pretrained(
+                            "pyannote/speaker-diarization-3.1"
+                        )
+                    except:
+                        self.diarization_pipeline = Pipeline.from_pretrained(
+                            "pyannote/speaker-diarization-3.1",
+                            use_auth_token=True
+                        )
+                else:
+                    self.diarization_pipeline = Pipeline.from_pretrained(
+                        "pyannote/speaker-diarization-3.1",
+                        use_auth_token=hf_token
+                    )
+                
+                # Enable GPU processing if available
+                self._setup_gpu_processing()
+                
+                print("✅ pyannote speaker-diarization-3.1 loaded successfully")
+                print("🚀 GPU acceleration enabled" if hasattr(self, 'device') and self.device.type == 'cuda' else "💻 Using CPU processing")
+                
             else:
-                # Fallback to aggressive local diarization
-                print("⚠️ Using aggressive fallback diarization method")
+                print("⚠️ Using fallback diarization method (no HF token)")
                 self.diarization_pipeline = None
+                self.has_advanced_features = False
                 
         except Exception as e:
-            print(f"⚠️ Could not load diarization model: {e}")
-            print("🔄 Will use aggressive basic speaker change detection instead")
+            print(f"⚠️ Could not load pyannote model: {e}")
+            print("   Make sure you have:")
+            print("   1. pip install pyannote.audio")
+            print("   2. Accepted pyannote/segmentation-3.0 user conditions")
+            print("   3. Accepted pyannote/speaker-diarization-3.1 user conditions")
+            print("   4. Set HUGGINGFACE_ACCESS_TOKEN environment variable")
+            print("🔄 Will use basic speaker change detection instead")
             self.diarization_pipeline = None
+            self.has_advanced_features = False
+    
+    def _setup_gpu_processing(self):
+        """Setup GPU processing for pyannote pipeline if available."""
+        try:
+            import torch
+            if torch.cuda.is_available() and self.diarization_pipeline is not None:
+                self.device = torch.device("cuda")
+                self.diarization_pipeline.to(self.device)
+                print(f"🚀 Moved pyannote pipeline to GPU: {torch.cuda.get_device_name()}")
+            else:
+                self.device = torch.device("cpu")
+                print("💻 Using CPU for pyannote processing")
+        except Exception as e:
+            print(f"⚠️ GPU setup failed: {e}, using CPU")
+            self.device = torch.device("cpu")
     
     def get_audio_duration(self, audio_path):
         """Get audio duration using ffprobe."""
@@ -175,49 +279,44 @@ class ASRWithDiarization:
             return None
     
     def perform_diarization(self, wav_path, min_speakers=2, max_speakers=None):
-        """Perform aggressive speaker diarization."""
+        """Perform speaker diarization using latest pyannote 3.1 with optimal settings."""
         if self.diarization_pipeline is None:
             return self._basic_speaker_detection(wav_path, min_speakers)
         
         try:
-            # Use pyannote.audio for diarization with aggressive settings
-            print(f"🎭 Running aggressive diarization (min_speakers={min_speakers})")
+            print(f"🎭 Running pyannote-3.1 diarization (min_speakers={min_speakers}, max_speakers={max_speakers})")
             
-            # Apply aggressive parameters if possible
-            instantiate_params = {}
-            if hasattr(self.diarization_pipeline, '_instantiated'):
-                # Set minimum speakers to force more aggressive detection
-                if min_speakers:
-                    instantiate_params['min_speakers'] = min_speakers
-                if max_speakers:
-                    instantiate_params['max_speakers'] = max_speakers
-                    
-                # Try to re-instantiate with new parameters
-                try:
-                    diarization = self.diarization_pipeline(wav_path, **instantiate_params)
-                except:
-                    # Fallback to default if parameters not supported
-                    diarization = self.diarization_pipeline(wav_path)
-            else:
-                diarization = self.diarization_pipeline(wav_path)
+            # Prepare parameters for the latest pyannote API
+            diarization_params = {}
             
-            # Convert to our format
+            # Set speaker constraints using the new API
+            if min_speakers is not None:
+                diarization_params['min_speakers'] = min_speakers
+            if max_speakers is not None:
+                diarization_params['max_speakers'] = max_speakers
+            
+            # Use memory-based processing for better performance
+            diarization = self._run_diarization_with_features(wav_path, diarization_params)
+            
+            # Convert pyannote results to our format
             speakers = []
             segments = []
             
             speaker_ids = list(diarization.labels())
             
-            # If we still only detected 1 speaker, force split using basic method
-            if len(speaker_ids) < min_speakers and min_speakers > 1:
-                print(f"⚠️ Advanced diarization only found {len(speaker_ids)} speakers, using aggressive fallback")
-                return self._basic_speaker_detection(wav_path, min_speakers)
+            # Trust pyannote results - don't force speakers when model says fewer
+            if len(speaker_ids) < min_speakers and min_speakers is not None:
+                print(f"ℹ️ pyannote-3.1 found {len(speaker_ids)} speakers (requested min: {min_speakers})")
+                print("✅ Trusting model results rather than forcing artificial speakers")
             
+            # Create speaker metadata
             for i, speaker in enumerate(speaker_ids):
                 speakers.append({
                     "id": f"SPEAKER_{i+1}",
-                    "description": "Identified by advanced voice characteristics"
+                    "description": f"Detected by pyannote-3.1 neural diarization (speaker {speaker})"
                 })
             
+            # Create segments with proper timing
             for segment, _, speaker in diarization.itertracks(yield_label=True):
                 speaker_idx = speaker_ids.index(speaker) + 1
                 segments.append({
@@ -226,12 +325,143 @@ class ASRWithDiarization:
                     "speaker": f"SPEAKER_{speaker_idx}"
                 })
             
-            print(f"✅ Advanced diarization found {len(speakers)} speakers")
+            # Sort segments by start time
+            segments.sort(key=lambda x: x['start'])
+            
+            print(f"✅ pyannote-3.1 found {len(speakers)} speakers in {len(segments)} segments")
             return speakers, segments
             
         except Exception as e:
-            print(f"⚠️ Advanced diarization failed: {e}, using aggressive fallback")
+            print(f"⚠️ pyannote-3.1 diarization failed: {e}")
+            print("🔄 Falling back to basic speaker detection")
             return self._basic_speaker_detection(wav_path, min_speakers)
+    
+    def _align_text_with_pyannote_segments(self, transcription, speakers, speaker_segments, duration):
+        """
+        Align transcription text with pyannote speaker segments.
+        
+        This respects pyannote timing boundaries instead of forcing artificial splits.
+        Uses proportional assignment as temporary solution until word timestamps available.
+        """
+        if not transcription or not speaker_segments:
+            return []
+        
+        print(f"📝 Aligning {len(transcription)} chars with {len(speaker_segments)} pyannote segments")
+        
+        # Sort segments by start time
+        sorted_segments = sorted(speaker_segments, key=lambda x: x.get('start', 0))
+        
+        # Use proportional text assignment (TODO: replace with word timestamps)
+        import re
+        has_chinese = bool(re.search(r'[\u4e00-\u9fff]', transcription))
+        
+        if has_chinese:
+            # Chinese text - assign by character proportion
+            chars_per_second = len(transcription) / duration if duration > 0 else 1
+            used_chars = 0
+            
+            aligned_segments = []
+            for segment in sorted_segments:
+                start_time = segment.get('start', 0)
+                end_time = segment.get('end', duration)
+                speaker_id = segment.get('speaker', 'SPEAKER_1')
+                
+                # Calculate character range for this time segment
+                segment_duration = end_time - start_time
+                expected_chars = int(segment_duration * chars_per_second)
+                
+                # Get text for this segment, respecting boundaries
+                if used_chars < len(transcription):
+                    end_char = min(used_chars + expected_chars, len(transcription))
+                    if segment == sorted_segments[-1]:  # Last segment gets remaining
+                        end_char = len(transcription)
+                    
+                    segment_text = transcription[used_chars:end_char]
+                    
+                    if segment_text.strip():
+                        aligned_segments.append({
+                            "start": round(start_time, 2),
+                            "end": round(end_time, 2),
+                            "speaker": speaker_id,
+                            "text": segment_text.strip()
+                        })
+                        used_chars = end_char
+            
+        else:
+            # English text - assign by word proportion
+            words = transcription.split()
+            words_per_second = len(words) / duration if duration > 0 else 1
+            used_words = 0
+            
+            aligned_segments = []
+            for segment in sorted_segments:
+                start_time = segment.get('start', 0)
+                end_time = segment.get('end', duration)
+                speaker_id = segment.get('speaker', 'SPEAKER_1')
+                
+                # Calculate word range for this time segment
+                segment_duration = end_time - start_time
+                expected_words = int(segment_duration * words_per_second)
+                
+                # Get words for this segment
+                if used_words < len(words):
+                    end_word = min(used_words + expected_words, len(words))
+                    if segment == sorted_segments[-1]:  # Last segment gets remaining
+                        end_word = len(words)
+                    
+                    segment_words = words[used_words:end_word]
+                    
+                    if segment_words:
+                        aligned_segments.append({
+                            "start": round(start_time, 2),
+                            "end": round(end_time, 2),
+                            "speaker": speaker_id,
+                            "text": " ".join(segment_words)
+                        })
+                        used_words = end_word
+        
+        print(f"✅ Aligned text into {len(aligned_segments)} segments respecting pyannote boundaries")
+        return aligned_segments
+    
+    def _run_diarization_with_features(self, wav_path, params):
+        """Run diarization with advanced pyannote 3.1 features."""
+        try:
+            # Try memory-based processing first (faster)
+            if self.has_advanced_features:
+                import torchaudio
+                try:
+                    print("🚀 Using memory-based processing for better performance")
+                    waveform, sample_rate = torchaudio.load(wav_path)
+                    audio_data = {"waveform": waveform, "sample_rate": sample_rate}
+                    
+                    # Use progress monitoring if available
+                    if hasattr(self, 'has_advanced_features') and self.has_advanced_features:
+                        from pyannote.audio.pipelines.utils.hook import ProgressHook
+                        with ProgressHook() as hook:
+                            diarization = self.diarization_pipeline(audio_data, hook=hook, **params)
+                    else:
+                        diarization = self.diarization_pipeline(audio_data, **params)
+                    
+                    return diarization
+                    
+                except Exception as me:
+                    print(f"⚠️ Memory processing failed: {me}, trying file-based")
+            
+            # Fallback to file-based processing
+            print("💾 Using file-based processing")
+            if self.has_advanced_features:
+                from pyannote.audio.pipelines.utils.hook import ProgressHook
+                with ProgressHook() as hook:
+                    diarization = self.diarization_pipeline(wav_path, hook=hook, **params)
+            else:
+                diarization = self.diarization_pipeline(wav_path, **params)
+            
+            return diarization
+            
+        except Exception as e:
+            print(f"⚠️ All advanced processing methods failed: {e}")
+            # Last resort: basic call without parameters
+            return self.diarization_pipeline(wav_path)
     
     def _basic_speaker_detection(self, wav_path, min_speakers=2):
         """Aggressive speaker change detection based on energy, silence, and spectral features."""
@@ -372,43 +602,25 @@ class ASRWithDiarization:
             print(f"⚠️ Advanced basic detection failed: {e}, using simple method")
             return self._ultra_simple_detection(wav_path, min_speakers)
     
-    def _ultra_simple_detection(self, wav_path, min_speakers=2):
-        """Ultra simple fallback that still tries to detect multiple speakers."""
+    def _ultra_simple_detection(self, wav_path, min_speakers=None):
+        """Ultra simple fallback - returns single speaker (safer than manufacturing multiple)."""
         duration = self.get_audio_duration(wav_path)
         
-        # Use minimum speakers as baseline, adjust for duration
-        if duration > 60:
-            # For long audio, use more speakers
-            num_speakers = max(min_speakers, 3)
-        elif duration > 20:
-            # For medium audio, use requested minimum
-            num_speakers = max(min_speakers, 2)
-        else:
-            # Short audio, use at least 1 but respect minimum if reasonable
-            num_speakers = max(1, min(min_speakers, 2))
+        print("⚠️ Using ultra-simple fallback: single speaker (safer than fabricating multiple)")
         
-        segment_duration = duration / num_speakers
+        # Return single speaker - much safer than manufacturing multiple speakers
+        speakers = [{
+            "id": "SPEAKER_1",
+            "description": "Single speaker fallback (pyannote unavailable)"
+        }]
         
-        speakers = []
-        segments = []
+        segments = [{
+            "start": 0.0,
+            "end": float(duration),
+            "speaker": "SPEAKER_1"
+        }]
         
-        for i in range(num_speakers):
-            speaker_id = f"SPEAKER_{i + 1}"
-            speakers.append({
-                "id": speaker_id,
-                "description": "Detected by time-based analysis"
-            })
-            
-            start_time = i * segment_duration
-            end_time = min((i + 1) * segment_duration, duration)
-            
-            segments.append({
-                "start": float(start_time),
-                "end": float(end_time),
-                "speaker": speaker_id
-            })
-        
-        print(f"🎭 Simple detection assumed {len(speakers)} speakers")
+        print(f"🎭 Fallback: single speaker for {duration:.1f}s audio")
         return speakers, segments
     
     def expert_diarization_annotation(self, transcription, speakers, speaker_segments, duration, min_turn_length=2.0):
@@ -608,20 +820,20 @@ class ASRWithDiarization:
         
         return merged_segments
     
-    def process_audio_file(self, audio_path, min_speakers=2, max_speakers=None):
+    def process_audio_file(self, audio_path, min_speakers=None, max_speakers=None):
         """
-        Process audio file with aggressive ASR + Diarization.
+        Process audio file with pyannote-trusted ASR + Diarization.
         
         Args:
             audio_path (str): Path to audio file
-            min_speakers (int): Minimum number of speakers to detect (default: 2)
+            min_speakers (int): Minimum number of speakers to detect (default: None, trust pyannote)
             max_speakers (int): Maximum number of speakers (optional)
             
         Returns:
-            dict: Results in specified JSON format
+            dict: Results respecting pyannote neural model decisions
         """
         print(f"🎵 Processing: {audio_path}")
-        print(f"🎭 Aggressive mode: min_speakers={min_speakers}, max_speakers={max_speakers}")
+        print(f"🎯 Pyannote-trusted mode: min_speakers={min_speakers}, max_speakers={max_speakers}")
         
         # Convert to WAV
         uttid = Path(audio_path).stem
@@ -633,11 +845,8 @@ class ASRWithDiarization:
         duration = self.get_audio_duration(str(wav_path))
         print(f"⏱️ Duration: {duration:.1f}s")
         
-        # Adjust min_speakers based on duration
-        if duration < 10:
-            min_speakers = max(1, min_speakers - 1)  # Shorter audio might have fewer speakers
-        elif duration > 60:
-            min_speakers = max(min_speakers, 3)  # Longer audio likely has more speakers
+        # Don't auto-adjust min_speakers based on duration - trust user input and pyannote model
+        print(f"🎯 Speaker constraints: min_speakers={min_speakers}, max_speakers={max_speakers}")
         
         # Perform ASR
         print("🔥 Performing speech recognition...")
@@ -658,12 +867,10 @@ class ASRWithDiarization:
             speakers = speakers[:max_speakers]
             speaker_segments = [s for s in speaker_segments if int(s["speaker"].split("_")[1]) <= max_speakers]
         
-        # Use evidence-based speaker diarization refiner
-        print(f"🎯 Applying evidence-based speaker diarization refiner...")
-        expert_segments = self._evidence_based_diarization_refiner(
-            transcription, speakers, speaker_segments, duration, 
-            min_speakers=min_speakers, max_speakers=max_speakers,
-            pause_threshold=1.0, min_turn=2.0
+        # Apply text alignment to pyannote segments (respecting model boundaries)
+        print(f"🎯 Aligning text with pyannote speaker boundaries...")
+        expert_segments = self._align_text_with_pyannote_segments(
+            transcription, speakers, speaker_segments, duration
         )
         
         # Handle the new return format from evidence-based refiner
@@ -675,27 +882,23 @@ class ASRWithDiarization:
         # Ensure stable consecutive speaker IDs
         expert_segments = self._ensure_stable_speaker_ids(expert_segments, speakers)
         
-        # Calculate confidence based on detection method and segment quality
-        base_confidence = 0.85 if self.diarization_pipeline else 0.75
+        # Calculate confidence based on detection method
+        base_confidence = 0.90 if self.diarization_pipeline else 0.60
         
-        # Adjust confidence based on segment quality
-        if expert_segments:
-            avg_segment_length = sum(s['end'] - s['start'] for s in expert_segments) / len(expert_segments)
-            if avg_segment_length < 1.0:  # Very short segments might be over-segmented
-                base_confidence *= 0.8
-            elif len(expert_segments) > len(speakers) * 2:  # Too many segments for number of speakers
-                base_confidence *= 0.85
-        
-        confidence = min(base_confidence, 1.0)
+        # Higher confidence when trusting pyannote vs forcing speakers
+        if self.diarization_pipeline and len(speakers) > 0:
+            confidence = base_confidence
+        else:
+            confidence = 0.60  # Lower confidence for fallback methods
         
         # Generate notes about the annotation process
-        detection_method = "advanced pyannote.audio" if self.diarization_pipeline else "aggressive feature-based detection"
-        notes = f"Expert annotation with {detection_method}. Text analysis used for boundary refinement. "
+        detection_method = "pyannote.audio 3.1" if self.diarization_pipeline else "fallback single-speaker"
+        notes = f"Trusted {detection_method} speaker detection. Text aligned to model boundaries. "
         
-        if len(expert_segments) != len(speaker_segments):
-            notes += f"Refined from {len(speaker_segments)} to {len(expert_segments)} segments using discourse markers. "
+        if min_speakers is not None and len(speakers) != min_speakers:
+            notes += f"Model found {len(speakers)} speakers (requested: {min_speakers}). "
         
-        notes += f"Min speakers requested: {min_speakers}."
+        notes += "Respects neural model decisions instead of forcing artificial speaker splits."
         
         # Clean up
         if wav_path.exists():
@@ -707,14 +910,10 @@ class ASRWithDiarization:
             "segments": expert_segments,
             "summary": {
                 "num_speakers": len(speakers),
-                "notes": f"Evidence-based refinement with {'pyannote.audio' if self.diarization_pipeline else 'aggressive feature-based'} detection. Linguistic cues and timing boundaries used. Min speakers requested: {min_speakers}.",
+                "notes": notes,
                 "confidence": round(confidence, 2),
-                "length_stats": {
-                    "segment_char_counts": audit_result.get('segment_char_counts', []),
-                    "mean": round(audit_result.get('mean', 0), 1),
-                    "std": round(audit_result.get('std', 0), 1),
-                    "cv": round(audit_result.get('cv', 0), 2)
-                }
+                "method": detection_method,
+                "trusted_model_output": True if self.diarization_pipeline else False
             }
         }
         
@@ -1132,14 +1331,27 @@ class ASRWithDiarization:
     
     def _create_timing_based_segments(self, transcription, timing_boundaries, 
                                     linguistic_boundaries, pause_boundaries, duration):
-        """Create segments using timing boundaries as primary evidence."""
+        """
+        Create segments using timing boundaries as primary evidence.
+        
+        TODO: Replace proportional text assignment with word-overlap assignment.
+        Current approach uses chars/sec or words/sec which causes misalignment.
+        Ideal approach: Get word timestamps from ASR, then assign each word to the 
+        diarization turn with maximum time overlap, smooth with median filter.
+        """
         segments = []
+        
+        print("⚠️ Using proportional text assignment - word timestamps would be more accurate")
+        
+        # For now, use simple proportional assignment but with linguistic boundary hints
+        # This is still not ideal but better than pure rate-based splitting
         
         # Check if text is Chinese (no spaces) or English (spaces)
         import re
         has_chinese = bool(re.search(r'[\u4e00-\u9fff]', transcription))
         
         if has_chinese:
+            # Proportional assignment with linguistic boundary adjustment
             chars_per_second = len(transcription) / duration if duration > 0 else 1
             used_chars = 0
             
@@ -1150,14 +1362,15 @@ class ASRWithDiarization:
                 if i == len(timing_boundaries) - 1:  # Last segment gets remaining
                     segment_text = transcription[used_chars:]
                 else:
-                    # Try to find a good linguistic boundary near the calculated position
+                    # Look for linguistic boundaries to improve alignment
                     target_pos = used_chars + segment_chars
                     adjusted_pos = self._find_nearest_linguistic_boundary(
-                        target_pos, linguistic_boundaries, pause_boundaries, used_chars, len(transcription)
+                        target_pos, linguistic_boundaries, pause_boundaries, 
+                        used_chars, min(len(transcription), used_chars + segment_chars + 50)
                     )
                     segment_text = transcription[used_chars:adjusted_pos]
                 
-                if segment_text:
+                if segment_text.strip():
                     segments.append({
                         "start": round(start_time, 2),
                         "end": round(end_time, 2),
@@ -1165,9 +1378,8 @@ class ASRWithDiarization:
                         "text": segment_text.strip()
                     })
                     used_chars += len(segment_text)
-        
         else:
-            # English text processing
+            # English text processing with boundary hints
             words = transcription.split()
             words_per_second = len(words) / duration if duration > 0 else 1
             used_words = 0
@@ -1182,7 +1394,7 @@ class ASRWithDiarization:
                     end_word = min(used_words + segment_words, len(words))
                     segment_text = " ".join(words[used_words:end_word])
                 
-                if segment_text:
+                if segment_text.strip():
                     segments.append({
                         "start": round(start_time, 2),
                         "end": round(end_time, 2),
@@ -1302,60 +1514,47 @@ class ASRWithDiarization:
         return merged
     
     def _validate_and_format_segments(self, segments, transcription, duration):
-        """Final validation and formatting of segments."""
+        """
+        Final validation and formatting of segments.
+        
+        Preserve pyannote boundaries instead of forcing segments to abut perfectly.
+        Small gaps or overlaps are natural and shouldn't be artificially removed.
+        """
         if not segments:
             return []
         
-        # Ensure segments cover the full duration
-        if segments:
-            segments[0]['start'] = 0.0
-            segments[-1]['end'] = round(duration, 2)
+        # Light validation - preserve original timing from pyannote
+        # Don't force segments to cover full duration or abut perfectly
+        validated_segments = []
         
-        # Ensure no gaps between segments
-        for i in range(len(segments) - 1):
-            segments[i]['end'] = segments[i + 1]['start']
+        for segment in segments:
+            # Basic sanity checks only
+            if segment.get('start', 0) >= 0 and segment.get('end', 0) > segment.get('start', 0):
+                # Ensure reasonable timing bounds
+                segment['start'] = max(0.0, segment['start'])
+                segment['end'] = min(duration, segment['end'])
+                
+                if segment['end'] > segment['start']:  # Still valid after bounds check
+                    validated_segments.append(segment)
         
-        return segments
+        # Sort by start time but don't force adjacency
+        validated_segments.sort(key=lambda x: x['start'])
+        
+        print(f"✅ Preserved {len(validated_segments)} segments with natural pyannote timing")
+        return validated_segments
     
     def _create_simple_segments(self, transcription, speakers, duration, min_turn):
-        """Create simple segments when no good boundaries are found."""
-        if len(speakers) == 1:
-            return [{
-                "start": 0.0,
-                "end": round(duration, 2),
-                "speaker": speakers[0]['id'],
-                "text": transcription.strip()
-            }]
+        """Create simple segments when no good boundaries are found - prefer single speaker."""
+        print("⚠️ No good linguistic boundaries found - using single speaker (safer)")
         
-        # Create segments based on min_turn duration
-        segments = []
-        num_segments = max(2, int(duration / min_turn))
-        segment_duration = duration / num_segments
-        
-        import re
-        has_chinese = bool(re.search(r'[\u4e00-\u9fff]', transcription))
-        
-        if has_chinese:
-            chars_per_segment = len(transcription) // num_segments
-            for i in range(num_segments):
-                start_time = i * segment_duration
-                end_time = (i + 1) * segment_duration if i < num_segments - 1 else duration
-                
-                start_char = i * chars_per_segment
-                end_char = len(transcription) if i == num_segments - 1 else (i + 1) * chars_per_segment
-                
-                segment_text = transcription[start_char:end_char]
-                speaker_id = speakers[i % len(speakers)]['id']
-                
-                if segment_text.strip():
-                    segments.append({
-                        "start": round(start_time, 2),
-                        "end": round(end_time, 2),
-                        "speaker": speaker_id,
-                        "text": segment_text.strip()
-                    })
-        
-        return segments
+        # Always return single speaker rather than fabricating multiple
+        # This is much safer than arbitrary text splitting
+        return [{
+            "start": 0.0,
+            "end": round(duration, 2),
+            "speaker": speakers[0]['id'] if speakers else "SPEAKER_1",
+            "text": transcription.strip()
+        }]
     
     def _error_result(self, error_msg):
         """Return error result in exact demanded format."""
@@ -1404,19 +1603,25 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Process single file with diarization
-  python asr_with_diarization.py --file audio_sample/conversation.mp3
+  # Check pyannote.audio 3.1 requirements
+  python asr_with_diarization.py --check_requirements
   
-  # Process multiple files
-  python asr_with_diarization.py --files file1.mp3 file2.wav
+  # Trust pyannote model decisions (recommended)
+  python asr_with_diarization.py --file audio_sample/conversation.mp3 --conservative
   
-  # Aggressive detection with min 3 speakers
-  python asr_with_diarization.py --file meeting.mp3 --min_speakers 3 --max_speakers 5
+  # Process multiple files, trust model completely
+  python asr_with_diarization.py --files file1.mp3 file2.wav --conservative
   
-  # Conservative detection (less aggressive)
-  python asr_with_diarization.py --file conversation.mp3 --conservative
+  # Set constraints only if needed (model may find fewer)
+  python asr_with_diarization.py --file meeting.mp3 --min_speakers 2 --max_speakers 4
   
-Output: JSON with speakers, segments, and transcriptions
+  # Use without HuggingFace token (single speaker fallback)
+  python asr_with_diarization.py --file conversation.mp3 --no_hf_token
+  
+Environment Setup:
+  export HUGGINGFACE_ACCESS_TOKEN=your_token_here
+  
+Output: Enhanced JSON with speakers, segments, and transcriptions using pyannote-3.1
         """
     )
     
@@ -1426,17 +1631,24 @@ Output: JSON with speakers, segments, and transcriptions
     parser.add_argument("--model_dir", default="FireRedASR/pretrained_models/FireRedASR-AED-L",
                        help="Path to FireRedASR model")
     parser.add_argument("--output", help="Output JSON file")
-    parser.add_argument("--min_speakers", type=int, default=2,
-                       help="Minimum number of speakers to detect (default: 2, more aggressive)")
+    parser.add_argument("--min_speakers", type=int, default=None,
+                       help="Minimum number of speakers to detect (default: None, let pyannote decide)")
     parser.add_argument("--max_speakers", type=int, help="Maximum number of speakers")
-    parser.add_argument("--aggressive", action="store_true", default=True,
-                       help="Use aggressive speaker detection (default: True)")
+    parser.add_argument("--aggressive", action="store_true", default=False,
+                       help="Deprecated - now trusts pyannote model decisions")
     parser.add_argument("--conservative", action="store_true",
-                       help="Use conservative speaker detection (overrides --aggressive)")
+                       help="Let pyannote decide speaker count completely (recommended)")
     parser.add_argument("--no_hf_token", action="store_true", 
                        help="Don't use HuggingFace token for diarization")
+    parser.add_argument("--check_requirements", action="store_true",
+                       help="Check pyannote.audio 3.1 requirements and exit")
     
     args = parser.parse_args()
+    
+    # Check requirements if requested
+    if args.check_requirements:
+        ASRWithDiarization.check_requirements()
+        return
     
     # Determine audio files to process
     if args.file:
@@ -1468,18 +1680,33 @@ Output: JSON with speakers, segments, and transcriptions
         return
     
     if not DIARIZATION_AVAILABLE:
-        print("⚠️ Pyannote.audio not available. Install with:")
-        print("   pip install pyannote.audio")
-        print("   This will enable advanced speaker diarization.")
-        print("   Basic speaker detection will be used instead.")
+        print("❌ pyannote.audio not available.")
+        print("   Install with: pip install pyannote.audio")
+        print("   For pyannote 3.1 setup instructions:")
+        print("   python asr_with_diarization.py --check_requirements")
+        return
     
-    # Set aggressiveness
+    # Quick requirements check
+    print("🔍 Quick requirements check...")
+    try:
+        import pyannote.audio
+        version = getattr(pyannote.audio, '__version__', 'unknown')
+        if not version.startswith('3.1'):
+            print(f"⚠️ pyannote.audio version {version} detected")
+            print("   For optimal performance, use version 3.1")
+            print("   Run: python asr_with_diarization.py --check_requirements")
+        else:
+            print(f"✅ pyannote.audio {version} - optimal version!")
+    except:
+        pass
+    
+    # Respect user's min_speakers setting or pyannote's decision
+    min_speakers = args.min_speakers
     if args.conservative:
-        min_speakers = 1
-        print("🔍 Conservative mode: min_speakers=1")
+        print("🔍 Conservative mode: letting pyannote decide speaker count")
+        min_speakers = None  # Let pyannote decide completely
     else:
-        min_speakers = args.min_speakers
-        print(f"🎯 Aggressive mode: min_speakers={min_speakers}")
+        print(f"🎯 Speaker constraints: min_speakers={min_speakers}")
     
     # Initialize processor
     try:
@@ -1488,8 +1715,9 @@ Output: JSON with speakers, segments, and transcriptions
             use_hf_token=not args.no_hf_token
         )
         
-        # Process files with aggressive settings
-        print(f"🎭 Using aggressive diarization: min_speakers={min_speakers}, max_speakers={args.max_speakers}")
+        # Process files with pyannote-trusted settings
+        print(f"🎭 Using pyannote-trusted diarization: min_speakers={min_speakers}, max_speakers={args.max_speakers}")
+        print("✅ Trusting neural model decisions instead of forcing artificial speakers")
         
         results = []
         for i, audio_file in enumerate(audio_files, 1):
@@ -1504,7 +1732,7 @@ Output: JSON with speakers, segments, and transcriptions
         # Save results
         if args.output is None:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            output_file = f"aggressive_asr_diarization_results_{timestamp}.json"
+            output_file = f"pyannote_trusted_asr_diarization_results_{timestamp}.json"
         else:
             output_file = args.output
         

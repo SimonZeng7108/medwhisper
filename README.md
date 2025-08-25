@@ -6,6 +6,7 @@ This project sets up [FireRedASR](https://huggingface.co/FireRedTeam/FireRedASR-
 
 - 🎯 High-accuracy speech recognition using FireRedASR-AED-L model
 - 🎭 **NEW: Integrated speaker diarization** - identify who spoke when
+- 🤖 **NEW: AI-powered Chinese conversation summarization** - using Qwen3-0.6B model
 - 🔄 Automatic audio format conversion to required 16kHz WAV format
 - 💾 GPU/CPU fallback handling for memory constraints
 - 📁 Batch processing of multiple audio files
@@ -213,6 +214,76 @@ The system automatically handles memory constraints:
 2. **CPU Fallback**: If GPU runs out of memory, retries on CPU
 3. **Error Handling**: Gracefully handles failures and continues processing
 
+## AI-Powered Conversation Summarization
+
+### Overview
+
+The conversation summarizer uses [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) to generate intelligent summaries of transcribed conversations. Following the official HuggingFace template and best practices.
+
+### Features
+
+- 🤖 **Qwen3-0.6B Integration**: Latest generation LLM with thinking capabilities
+- 🇨🇳 **Chinese Summarization**: AI-generated summaries in Chinese language
+- 💭 **Thinking vs Non-Thinking Modes**: Choose optimal performance for different scenarios
+- 📝 **Medical Context Aware**: Specialized Chinese prompts for medical conversations
+- 📁 **Batch Processing**: Summarize multiple conversation files
+- 💾 **Smart Memory Format**: Files saved as `vqa_name_number_date` format
+
+### Quick Start
+
+#### 1. Install Summarizer Dependencies
+
+```bash
+# Install Qwen3 requirements (requires transformers>=4.51.0)
+pip install -r requirements_summarizer.txt
+```
+
+#### 2. Run Demo
+
+```bash
+# Test both thinking and non-thinking modes
+python conversation_summarizer.py --demo
+```
+
+#### 3. Summarize Existing Conversations
+
+```bash
+# Batch summarize with non-thinking mode (efficient)
+python conversation_summarizer.py --output-dir summaries
+
+# Use thinking mode for complex medical conversations
+python conversation_summarizer.py --enable-thinking --output-dir summaries_detailed
+```
+
+#### 4. Process Single File
+
+```bash
+# Summarize specific conversation file
+python conversation_summarizer.py --single-file aggressive_asr_diarization_results_20250820_184306.json
+```
+
+### Thinking vs Non-Thinking Modes
+
+| Mode | Use Case | Parameters | Performance |
+|------|----------|------------|-------------|
+| **Non-Thinking** | Quick summaries, general dialogue | Temperature=0.7, TopP=0.8 | Fast, efficient |
+| **Thinking** | Complex medical cases, detailed analysis | Temperature=0.6, TopP=0.95 | Detailed, reasoning |
+
+### Example Usage
+
+```python
+from conversation_summarizer import ConversationSummarizer
+
+# Initialize with thinking mode for medical conversations
+summarizer = ConversationSummarizer(enable_thinking=True)
+
+# Batch process all conversation files
+summarizer.batch_summarize(
+    input_pattern="*diarization_results*.json",
+    output_dir="summaries"
+)
+```
+
 ## File Structure
 
 ```
@@ -226,6 +297,9 @@ Medwhisper/
 │   └── requirements.txt
 ├── audio_processor.py         # ASR-only processing
 ├── asr_with_diarization.py    # ASR + Speaker diarization
+├── conversation_summarizer.py # NEW: AI conversation summarizer
+├── example_summarize.py       # NEW: Usage examples
+├── requirements_summarizer.txt # NEW: Qwen3 dependencies
 ├── setup_diarization.sh       # Diarization setup script
 ├── test_asr_diarization.py    # Test and demo script
 ├── run_transcription.py       # Simple runner

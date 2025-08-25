@@ -99,3 +99,7 @@ echo "1. Activate the environment: source activate_fireredasr.sh"
 echo "2. Process audio files: python audio_processor.py"
 echo ""
 echo "For more details, see README.md"
+
+
+
+

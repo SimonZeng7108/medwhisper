@@ -36,3 +36,9 @@ Thumbs.db
 
 # Log files
 *.log
+
+/vqa_*.json
+
+
+
+
